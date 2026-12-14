@@ -59,6 +59,7 @@ interface Coin {
   flow: Flow[]; // recent trades only, pruned to a few windows
   priceMarks: { slot: number; price: number }[];
   entered: boolean;
+  lastTradeSlot: number;
   entrySlot: number;
   peakPrice: number;
   exitSent: boolean;
@@ -86,6 +87,7 @@ function coinFor(mint: string, slot: number): Coin {
       flow: [],
       priceMarks: [],
       entered: false,
+      lastTradeSlot: -1,
       entrySlot: -1,
       peakPrice: 0,
       exitSent: false,
@@ -96,14 +98,17 @@ function coinFor(mint: string, slot: number): Coin {
 }
 
 function ingest(batch: Batch): void {
+  const touched = new Set<Coin>();
   for (const e of batch.events) {
     const c = coinFor(e.mint, e.slot);
+    touched.add(c);
     if (e.event === 'CreateEvent') {
       c.createdSlot = e.slot;
       c.price = priceOf(BigInt(e.virtual_quote_reserves), BigInt(e.virtual_token_reserves));
       c.realSol = 0;
     } else if (e.event === 'TradeEvent') {
       c.trades += 1;
+      c.lastTradeSlot = e.slot;
       c.price = priceOf(BigInt(e.virtual_quote_reserves), BigInt(e.virtual_token_reserves));
       c.realSol = Number(BigInt(e.real_quote_reserves)) / 1e9;
       const sol = Number(BigInt(e.quote_amount)) / 1e9;
@@ -120,9 +125,11 @@ function ingest(batch: Batch): void {
       c.complete = true;
     }
   }
-  // Prune old flow/marks for coins touched recently enough to matter.
+  // Prune old flow/marks for the coins this batch touched. Untouched coins
+  // keep stale entries, but every reader filters by slot, so decisions are
+  // unchanged and the per-batch cost stays proportional to the batch.
   const horizon = batch.slot - WINDOW_SLOTS * 3;
-  for (const c of coins.values()) {
+  for (const c of touched) {
     while (c.flow.length > 0 && c.flow[0].slot < horizon) c.flow.shift();
     while (c.priceMarks.length > 1 && c.priceMarks[0].slot < horizon) c.priceMarks.shift();
   }
@@ -232,6 +239,9 @@ function decide(state: BotState, batch: Batch): OrderInput[] {
   if (freeSlots > 0 && orders.length < state.hello.caps.max_orders_per_batch) {
     const candidates: { c: Coin; score: number }[] = [];
     for (const c of coins.values()) {
+      // A qualifying coin needs gross buying inside the window, so it must
+      // have traded inside the window; skipping the rest changes nothing.
+      if (c.entered || nowSlot - c.lastTradeSlot > WINDOW_SLOTS) continue;
       const s = entryScore(c, nowSlot);
       if (s !== null) candidates.push({ c, score: s });
     }
