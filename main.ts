@@ -97,7 +97,7 @@ function coinFor(mint: string, slot: number): Coin {
   return c;
 }
 
-function ingest(batch: Batch): void {
+function ingest(batch: Batch): Set<Coin> {
   const touched = new Set<Coin>();
   for (const e of batch.events) {
     const c = coinFor(e.mint, e.slot);
@@ -133,6 +133,7 @@ function ingest(batch: Batch): void {
     while (c.flow.length > 0 && c.flow[0].slot < horizon) c.flow.shift();
     while (c.priceMarks.length > 1 && c.priceMarks[0].slot < horizon) c.priceMarks.shift();
   }
+  return touched;
 }
 
 interface WindowStats {
@@ -181,7 +182,7 @@ function entryScore(c: Coin, nowSlot: number): number | null {
 }
 
 function decide(state: BotState, batch: Batch): OrderInput[] {
-  ingest(batch);
+  const touched = ingest(batch);
   const orders: OrderInput[] = [];
   const nowSlot = batch.slot;
 
@@ -238,10 +239,11 @@ function decide(state: BotState, batch: Batch): OrderInput[] {
   const freeSlots = state.hello.caps.max_open_positions - committed;
   if (freeSlots > 0 && orders.length < state.hello.caps.max_orders_per_batch) {
     const candidates: { c: Coin; score: number }[] = [];
-    for (const c of coins.values()) {
-      // A qualifying coin needs gross buying inside the window, so it must
-      // have traded inside the window; skipping the rest changes nothing.
-      if (c.entered || nowSlot - c.lastTradeSlot > WINDOW_SLOTS) continue;
+    // Entries are triggered by fresh buying, so only coins that traded in
+    // this batch are scored. That keeps the per-batch cost proportional to
+    // the batch instead of the whole universe, well inside the wall budget.
+    for (const c of touched) {
+      if (c.entered || nowSlot - c.lastTradeSlot > 2) continue;
       const s = entryScore(c, nowSlot);
       if (s !== null) candidates.push({ c, score: s });
     }
