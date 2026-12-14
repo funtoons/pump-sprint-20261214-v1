@@ -20,13 +20,13 @@ import type { Batch, BotState, OrderInput } from './vendor/makefun-bot.ts';
 const SOL = 1_000_000_000n;
 
 // --- entry filters -------------------------------------------------------
-const MIN_REAL_SOL = 6; // curve must hold at least this much real SOL
+const MIN_REAL_SOL = 10; // curve must hold at least this much real SOL
 const MAX_REAL_SOL = 70; // past this the easy part of the curve is gone
 const MIN_TRADES = 25; // some history must exist before we trust the tape
 const WINDOW_SLOTS = 1600; // recent-flow window, in slots
 const MIN_WINDOW_BUY_SOL = 2.5; // recent gross buying
 const MIN_BUY_SHARE = 0.62; // buys / (buys + sells) by SOL in the window
-const MIN_UNIQUE_BUYERS = 7; // breadth of demand, not one whale
+const MIN_UNIQUE_BUYERS = 12; // breadth of demand, not one whale
 const MIN_RISE = 0.12; // price rise across the window
 const MAX_RISE = 1.6; // beyond this we refuse to chase
 const MAX_AGE_SLOTS = 90000; // ignore stale coins
@@ -34,8 +34,8 @@ const ORDER_SOL = 0.45; // target ticket; capped by the 1%-of-reserve rule
 const MIN_TICKET_SOL = 0.06; // below this fees eat the trade
 
 // --- exit rules ----------------------------------------------------------
-const TAKE_PROFIT = 0.38; // sell everything at +38% mark-to-cost
-const STOP_LOSS = -0.18; // cut at -18%
+const TAKE_PROFIT = 0.3; // sell everything at +30% mark-to-cost
+const STOP_LOSS = -0.08; // cut at -8%: momentum that fails, fails fast
 const TRAIL_ARM = 0.18; // trailing stop arms once peak gain reaches +18%
 const TRAIL_GIVEBACK = 0.12; // then sell on a 12% fall from the peak price
 const TIME_STOP_SLOTS = 7000; // flat-or-dead coins are recycled
@@ -181,7 +181,14 @@ function decide(state: BotState, batch: Batch): OrderInput[] {
   // --- exits first: freeing a slot matters more than opening one --------
   for (const [mint, holding] of state.positions) {
     const c = coins.get(mint);
-    if (!c || c.exitSent || c.complete) continue;
+    if (!c || c.complete) continue;
+    // A rejected or failed sell must not lock the slot forever: only a sell
+    // still in flight suppresses a fresh exit decision.
+    let sellPending = false;
+    for (const p of state.pending.values()) {
+      if (p.order.side === 'sell' && p.order.mint === mint) sellPending = true;
+    }
+    if (sellPending) continue;
     if (c.price > c.peakPrice) c.peakPrice = c.price;
     const costSol = Number(holding.cost_lamports) / 1e9;
     // Mark value: tokens held times current curve price. Token amounts are
